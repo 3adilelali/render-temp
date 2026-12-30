@@ -1,0 +1,45 @@
+name: check
+permissions: {contents: read, actions: read}
+on:
+  workflow_dispatch:
+    inputs: {run: {required: true}}
+env: {GH_TOKEN: '${{ github.token }}', PW: '${{ secrets.PW }}', R: '${{ github.repository }}'}
+jobs:
+  c:
+    runs-on: ubuntu-latest
+    strategy: {fail-fast: false, matrix: {k: [0,1,2,3,4,5,6,7,8,9]}}
+    steps:
+      - run: |
+          printf '%s\r' "$PW" > p.t; (sudo apt-get -qq update; sudo apt-get -qq install -y ffmpeg) >/dev/null 2>&1; pip -q install numpy opencv-python-headless
+          gh run download ${{ inputs.run }} -R $R -n v-${{ matrix.k }}; openssl enc -d -aes-256-cbc -pbkdf2 -pass file:p.t -in v${{ matrix.k }}.enc -out v.mp4
+          cat > c.py <<'P'
+          """فحص نهائي لفيلم كامل: python -X utf8 فحص-فيلم.py فيلم.mp4 شيت.jpg [كل كم ثانية=20] [قطعات.json]
+          بيقيس: طول الصورة والصوت، سواد، تجمّد (إطار مطابق لقبله)، وميض إطار واحد، وبيعمل شيت واحد."""
+          import sys,json,subprocess,numpy as np,cv2
+          f,o=sys.argv[1:3]; ev=float(sys.argv[3]) if len(sys.argv)>3 else 20; W,H=192,108
+          P=json.loads(subprocess.run(['ffprobe','-v','error','-show_entries','stream=codec_type,duration,width,height,r_frame_rate','-of','json',f],capture_output=True,text=True).stdout)['streams']; print(P); FPS=24
+          p=subprocess.Popen(['ffmpeg','-nostdin','-v','error','-i',f,'-an','-vf',f'scale={W}:{H}:flags=area','-f','rawvideo','-pix_fmt','bgr24','-'],stdout=subprocess.PIPE); L=L2=None; B=[];D=[];K=[];FL=[]; i=0
+          while 1:
+              b=p.stdout.read(W*H*3)
+              if len(b)<W*H*3: break
+              a=np.frombuffer(b,np.uint8).reshape(H,W,3).astype(np.float32); B.append(float(a.max(2).mean())); D.append(float(np.abs(a-L).mean()) if L is not None else 9)
+              if L2 is not None and D[-1]>14 and D[-2]>14 and np.abs(a-L2).mean()<4: FL.append(round((i-1)/FPS,2))
+              if i%int(ev*FPS)==int(ev*FPS/2): K.append((i/FPS,a.astype(np.uint8)))
+              L2,L=L,a; i+=1
+          B,D=np.array(B),np.array(D)
+          def runs(m,n):
+              R=[];s=None
+              for j,v in enumerate(np.r_[m,False]):
+                  if v and s is None: s=j
+                  if not v and s is not None:
+                      if j-s>=n: R.append((round(s/FPS,2),round((j-s)/FPS,2)))
+                      s=None
+              return R
+          print('إطارات',i,'=',round(i/FPS,2),'ث'); print('سواد (من، مدة):',runs(B<6,2)); print('تجمّد تام أطول من 1.5ث:',runs(D<.02,36)); print('راكد (حركة شبه معدومة) %',round(float((D<.12).mean()*100),1)); print('وميض إطار واحد:',FL)
+          N=10; im=np.zeros((-(-len(K)//N)*(H+2),N*(W+2),3),np.uint8)
+          for j,(t,a) in enumerate(K): a=a.copy(); cv2.putText(a,f'{int(t)//60}:{int(t)%60:02d}',(2,11),0,.36,(0,255,255),1,cv2.LINE_AA); y,x=divmod(j,N); im[y*(H+2):y*(H+2)+H,x*(W+2):x*(W+2)+W]=a
+          cv2.imwrite(o,im,[1,88])
+          P
+          python3 c.py v.mp4 s${{ matrix.k }}.jpg 12 | tee r${{ matrix.k }}.txt; tar c s*.jpg r*.txt | openssl enc -aes-256-cbc -pbkdf2 -pass file:p.t -out x.enc
+      - uses: actions/upload-artifact@v4
+        with: {name: 'chk-${{ matrix.k }}', path: x.enc, retention-days: 1}
