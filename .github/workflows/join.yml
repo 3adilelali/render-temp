@@ -1,0 +1,46 @@
+name: join
+permissions: {contents: read, actions: read}
+on:
+  workflow_dispatch:
+    inputs: {run: {required: true}, n: {default: '10'}, total: {required: true}, frames: {required: true}}
+env: {GH_TOKEN: '${{ github.token }}', PW: '${{ secrets.PW }}', R: '${{ github.repository }}'}
+jobs:
+  enc:
+    runs-on: ubuntu-latest
+    strategy: {matrix: {k: [0,1,2,3,4,5,6,7,8,9]}}
+    steps:
+      - run: |
+          printf '%s\r' "$PW" > p.t; D="openssl enc -d -aes-256-cbc -pbkdf2 -pass file:p.t"
+          (sudo apt-get -qq update; sudo apt-get -qq install -y ffmpeg) >/dev/null 2>&1
+          mkdir -p a s; gh release download seg -R $R -p 's*.enc' -D a & gh run download ${{ inputs.run }} -R $R -D b & wait
+          for f in a/*.enc b/*/x.enc; do $D -in $f | tar x -C s; done
+          ls s | wc -l; test $(ls s | cut -c1-6 | sort -u | wc -l) = ${{ inputs.total }}
+          python3 - <<'P'
+          import os,subprocess
+          d={}; [d.setdefault(f[:6],f) for f in sorted(os.listdir('s'))]; L=[d[k] for k in sorted(d)]; k=${{ matrix.k }}; n=len(L); L=L[n*k//10:n*(k+1)//10]
+          p=subprocess.Popen('ffmpeg -nostdin -v error -y -f h264 -r 24 -i - -an -c:v libx264 -preset fast -crf 19 -maxrate 16M -bufsize 32M -g 48 -bf 0 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -video_track_timescale 12288'.split()+[f'v{k}.mp4'],stdin=subprocess.PIPE)
+          for f in L: p.stdin.write(subprocess.run(['ffmpeg','-nostdin','-v','error','-i','s/'+f,'-c','copy','-bsf:v','h264_mp4toannexb','-f','h264','-'],capture_output=True,check=True).stdout)
+          p.stdin.close(); assert p.wait()==0
+          P
+          openssl enc -aes-256-cbc -pbkdf2 -pass file:p.t -in v${{ matrix.k }}.mp4 -out v${{ matrix.k }}.enc
+      - uses: actions/upload-artifact@v4
+        with: {name: 'v-${{ matrix.k }}', path: 'v*.enc', retention-days: 1, compression-level: 0}
+  film:
+    needs: enc
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {pattern: 'v-*', merge-multiple: true}
+      - run: |
+          printf '%s\r' "$PW" > p.t; (sudo apt-get -qq update; sudo apt-get -qq install -y ffmpeg) >/dev/null 2>&1
+          for k in 0 1 2 3 4 5 6 7 8 9; do openssl enc -d -aes-256-cbc -pbkdf2 -pass file:p.t -in v$k.enc -out v$k.mp4; rm v$k.enc; echo "file v$k.mp4" >> l; done
+          gh release download seg -R $R -p a.enc -p c.enc; for x in a c; do openssl enc -d -aes-256-cbc -pbkdf2 -pass file:p.t -in $x.enc | tar x; done
+          ffmpeg -nostdin -v error -f concat -safe 0 -i l -i a.m4a -map 0:v -map 1:a -c copy -movflags +faststart film.mp4; ls -la film.mp4
+          C=$(ffprobe -v error -count_packets -select_streams v -show_entries stream=nb_read_packets -of csv=p=0 film.mp4); echo $C; test ${C%,} = ${{ inputs.frames }}
+          openssl enc -aes-256-cbc -pbkdf2 -pass file:p.t -in film.mp4 -out film.enc
+      - uses: actions/upload-artifact@v4
+        with: {name: film, path: film.enc, retention-days: 1, compression-level: 0}
+      - run: |
+          python3 make.py; ls -la cmp; openssl enc -aes-256-cbc -pbkdf2 -pass file:p.t -in cmp/out.mp4 -out cmp.enc
+      - uses: actions/upload-artifact@v4
+        with: {name: cmp, path: cmp.enc, retention-days: 1, compression-level: 0}
