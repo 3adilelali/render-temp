@@ -7,13 +7,14 @@ on:
       tag: {required: true}
       parts: {required: true}
       n: {required: true}
+      ep: {required: true}
       test: {default: 'no'}
 jobs:
   part:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy: {fail-fast: false, max-parallel: 20, matrix: {part: '${{ fromJSON(inputs.parts) }}'}}
-    env: {K: '${{ matrix.part }}', N: '${{ inputs.n }}', GH_TOKEN: '${{ github.token }}', PW: '${{ secrets.PW }}', R: '${{ github.repository }}'}
+    env: {EP: '${{ inputs.ep }}', K: '${{ matrix.part }}', N: '${{ inputs.n }}', GH_TOKEN: '${{ github.token }}', PW: '${{ secrets.PW }}', R: '${{ github.repository }}'}
     steps:
       - if: inputs.test == 'yes'
         run: nproc; test -n "$PW"; echo ok | openssl enc -aes-256-cbc -pbkdf2 -pass env:PW -out x.enc
@@ -25,7 +26,7 @@ jobs:
           for t in *.enc; do openssl enc -d -aes-256-cbc -pbkdf2 -pass file:$ROOT/p.t -in $t | tar x; rm $t; done
           export SP=$ROOT/SP MAPS=$ROOT/MAPS; mkdir -p SP/full
           cd "$(dirname "$(find $ROOT/P -name رندر.py)")"
-          for j in 0 1 2 3; do python3 رندر.py arab رندر cpu $((K*4+j)) $((N*4)) > $ROOT/l$j 2>&1 & done; wait; tail -qn 2 $ROOT/l?
-          cd $SP/w5/segarab; rm -f *tmp*; ls | wc -l; ls *.mp4 >/dev/null; tar c *.mp4 | openssl enc -aes-256-cbc -pbkdf2 -pass file:$ROOT/p.t -out $ROOT/x.enc
+          for j in 0 1 2 3; do python3 رندر.py $EP رندر cpu $((K*4+j)) $((N*4)) > $ROOT/l$j 2>&1 & done; wait; grep -h 'انتبه\|ناقص\|Error' $ROOT/l? || true; tail -qn 2 $ROOT/l?
+          cd $SP/w5/seg$EP; rm -f *tmp*; ls | wc -l; ls *.mp4 >/dev/null; tar c *.mp4 | openssl enc -aes-256-cbc -pbkdf2 -pass file:$ROOT/p.t -out $ROOT/x.enc
       - uses: actions/upload-artifact@v4
         with: {name: 'part-${{ matrix.part }}', path: x.enc, retention-days: 1}
